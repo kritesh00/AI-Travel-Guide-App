@@ -1,0 +1,66 @@
+
+x-app: &app
+  build: .
+  env_file:
+    - path: .env
+      required: false
+  environment: &app-env
+    DATABASE_URL: postgres://travel:travel@db:5432/travel
+    REDIS_URL: redis://redis:6379/0
+    USE_CELERY: "true"
+    MEDIA_ROOT: /app/media
+    DEBUG_RETURN_OTP: ${DEBUG_RETURN_OTP:-true}
+  volumes:
+    - media:/app/media   # API saves photos here, the worker reads them (stands in for S3)
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: travel
+      POSTGRES_PASSWORD: travel
+      POSTGRES_DB: travel
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U travel"]
+      interval: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  api:
+    <<: *app
+    command: sh -c "python manage.py migrate --noinput && uvicorn api.main:app --host 0.0.0.0 --port 8000"
+    ports:
+      - "8000:8000"
+
+  worker:
+    <<: *app
+    command: celery -A config worker -l info
+    depends_on:
+      api:
+        condition: service_started
+
+  admin:
+    <<: *app
+    command: python manage.py runserver 0.0.0.0:8001
+    ports:
+      - "8001:8001"
+    depends_on:
+      api:
+        condition: service_started
+
+volumes:
+  pgdata:
+  media:
